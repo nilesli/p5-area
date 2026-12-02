@@ -22,6 +22,7 @@
     teacherExpanded: null,
     teacherSessions: [],
     teacherCloud: [],
+    scoresExpanded: null,
     timerId: null
   };
 
@@ -704,6 +705,36 @@
     return window.confirm('練習未完成，離開就不會儲存這場成績。確定離開？');
   }
 
+
+  /* ---------- local scores (no teacher code, no cloud) ---------- */
+  function openScores() {
+    showScreen('screen-scores');
+    const filter = $('#scores-filter-sid');
+    if (filter) filter.value = '';
+    paintScores();
+  }
+
+  function paintScores() {
+    const all = P5Area.storage.load().sessions || [];
+    const sidFilter = ($('#scores-filter-sid') && $('#scores-filter-sid').value) || '';
+    const list = P5Area.teacher.filterSessions(all, { studentId: sidFilter });
+    const host = $('#scores-table-host');
+    if (host) host.innerHTML = P5Area.teacher.renderTable(list, state.scoresExpanded);
+    const status = $('#scores-status');
+    if (status) {
+      status.textContent = '本機共 ' + all.length + ' 場，現正顯示 ' + list.length + ' 場。';
+    }
+    if (host) {
+      $$('.teacher-expand', host).forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const id = btn.getAttribute('data-sid');
+          state.scoresExpanded = state.scoresExpanded === id ? null : id;
+          paintScores();
+        });
+      });
+    }
+  }
+
   /* ---------- teacher ---------- */
   function openTeacher() {
     showScreen('screen-teacher');
@@ -837,6 +868,7 @@
     $('#btn-go').addEventListener('click', function () { startSession(); });
     $('#btn-about').addEventListener('click', function () { showScreen('screen-about'); });
     $('#btn-about-back').addEventListener('click', function () { showScreen('screen-start'); });
+    $('#btn-scores').addEventListener('click', openScores);
     $('#btn-teacher').addEventListener('click', openTeacher);
     $('#btn-practice-back').addEventListener('click', function () {
       if (confirmLeavePractice()) {
@@ -845,7 +877,11 @@
       }
     });
     $('#btn-results-home').addEventListener('click', function () { showScreen('screen-start'); });
+    $('#btn-scores-back').addEventListener('click', function () { showScreen('screen-start'); });
     $('#btn-teacher-back').addEventListener('click', function () { showScreen('screen-start'); });
+    $('#btn-scores-filter').addEventListener('click', paintScores);
+    const scoresFilter = $('#scores-filter-sid');
+    if (scoresFilter) scoresFilter.addEventListener('input', paintScores);
     $('#btn-teacher-enter').addEventListener('click', enterTeacher);
     $('#teacher-code').addEventListener('keydown', function (e) {
       if (e.key === 'Enter') { e.preventDefault(); enterTeacher(); }
@@ -961,6 +997,8 @@
       openTeacher();
       if (code != null) enterTeacher();
     },
+    openScores: openScores,
+    paintScores: paintScores,
     refreshTeacher: refreshTeacher,
     seedDemoRecords: function () {
       const qs = P5Area.generator.generateSession('advanced', 99);

@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light" />
   <meta name="description" content="小五面積温習：選公式、辨底與對應高｜李文偉老師" />
   <title>小五面積温習｜4M2 先備 · 5M1 温習</title>
-  <link rel="stylesheet" href="css/styles.css?v=20261127a9" />
+  <link rel="stylesheet" href="css/styles.css?v=20261202a10" />
 </head>
 <body>
   <div id="portrait-hint" aria-live="polite">
@@ -60,11 +60,12 @@
           <button type="button" id="btn-go" class="btn btn-primary btn-lg" disabled>請先輸入學號並選難度</button>
           <div class="start-links">
             <button type="button" class="linkish" id="btn-about">關於課程（完整說明）</button>
+            <button type="button" class="linkish" id="btn-scores">查看成績</button>
             <button type="button" class="linkish" id="btn-teacher">老師查閱成績</button>
           </div>
         </div>
       </div>
-      <footer class="app-footer">v=20261127a9 · 完成後上載成績（離線暫存本機）</footer>
+      <footer class="app-footer">v=20261202a10 · 完成後上載成績（離線暫存本機）</footer>
     </section>
 
     <!-- ===== ABOUT ===== -->
@@ -111,6 +112,28 @@
         <span class="sid-badge">學號：<strong id="results-sid"></strong></span>
       </header>
       <div class="results-wrap" id="results-wrap"></div>
+    </section>
+
+
+    <!-- ===== SCORES (local only, no teacher code) ===== -->
+    <section id="screen-scores" class="screen" aria-label="查看成績" hidden>
+      <header class="topbar">
+        <button type="button" class="btn btn-ghost" id="btn-scores-back">← 返回</button>
+        <h2>查看成績</h2>
+      </header>
+      <div class="teacher-wrap">
+        <div class="teacher-card privacy-note">
+          以下是這部裝置的本機紀錄。在學校做的練習，不會自動出現在家裏的裝置；清除瀏覽器資料亦會清走這些紀錄。
+        </div>
+        <div class="teacher-toolbar teacher-card">
+          <label>篩選學號
+            <input id="scores-filter-sid" type="text" maxlength="12" placeholder="全部" autocomplete="off" />
+          </label>
+          <button type="button" id="btn-scores-filter" class="btn btn-primary btn-sm">篩選</button>
+        </div>
+        <p id="scores-status" class="teacher-status" aria-live="polite"></p>
+        <div id="scores-table-host"></div>
+      </div>
     </section>
 
     <!-- ===== TEACHER ===== -->
@@ -179,14 +202,14 @@
     </section>
   </div>
 
-  <script src="js/constants.js?v=20261127a9"></script>
-  <script src="js/scoring.js?v=20261127a9"></script>
-  <script src="js/generator.js?v=20261127a9"></script>
-  <script src="js/svg.js?v=20261127a9"></script>
-  <script src="js/storage.js?v=20261127a9"></script>
-  <script src="js/teacher.js?v=20261127a9"></script>
-  <script src="js/firebase-config.js?v=20261127a9"></script>
-  <script src="js/cloud.js?v=20261127a9"></script>
-  <script src="js/app.js?v=20261127a9"></script>
+  <script src="js/constants.js?v=20261202a10"></script>
+  <script src="js/scoring.js?v=20261202a10"></script>
+  <script src="js/generator.js?v=20261202a10"></script>
+  <script src="js/svg.js?v=20261202a10"></script>
+  <script src="js/storage.js?v=20261202a10"></script>
+  <script src="js/teacher.js?v=20261202a10"></script>
+  <script src="js/firebase-config.js?v=20261202a10"></script>
+  <script src="js/cloud.js?v=20261202a10"></script>
+  <script src="js/app.js?v=20261202a10"></script>
 </body>
 </html>

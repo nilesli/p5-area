@@ -119,6 +119,286 @@
     };
   }
 
+  function pointInPoly(pt, verts) {
+    let inside = false;
+    for (let i = 0, j = verts.length - 1; i < verts.length; j = i++) {
+      const xi = verts[i][0], yi = verts[i][1];
+      const xj = verts[j][0], yj = verts[j][1];
+      const denom = (yj - yi) || 1e-12;
+      const intersect = ((yi > pt[1]) !== (yj > pt[1])) &&
+        (pt[0] < (xj - xi) * (pt[1] - yi) / denom + xi);
+      if (intersect) inside = !inside;
+    }
+    return inside;
+  }
+
+  function ensureRightAngleInside(ra, verts) {
+    if (!ra || !verts || verts.length < 3) return ra;
+    let u = norm(ra.v1);
+    let v = norm(ra.v2);
+    const corner = ra.corner;
+    function insideProbe(uu, vv) {
+      return pointInPoly(add(corner, add(mul(uu, 0.35), mul(vv, 0.35))), verts);
+    }
+    if (!insideProbe(u, v)) {
+      const trials = [
+        [u, mul(v, -1)], [mul(u, -1), v], [mul(u, -1), mul(v, -1)],
+        [v, u], [mul(v, -1), u], [v, mul(u, -1)], [mul(v, -1), mul(u, -1)]
+      ];
+      let found = false;
+      for (let i = 0; i < trials.length; i++) {
+        const uu = norm(trials[i][0]);
+        const vv = norm(trials[i][1]);
+        if (Math.abs(dot(uu, vv)) > 0.2) continue;
+        if (insideProbe(uu, vv)) { u = uu; v = vv; found = true; break; }
+      }
+      if (!found) {
+        /* No orthant sits inside the polygon: exterior height foot.
+           Do NOT flip axes independently (that parks the square below
+           the base extension). Aim the bisector toward the shape. */
+        const cen = polyCentroid(verts);
+        const toCen = sub(cen, corner);
+        let bestU = u, bestV = v, bestScore = -Infinity;
+        const bases = [[u, v], [v, u]];
+        for (let bi = 0; bi < bases.length; bi++) {
+          const u0 = bases[bi][0], v0 = bases[bi][1];
+          const signs = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
+          for (let si = 0; si < signs.length; si++) {
+            const uu = mul(u0, signs[si][0]);
+            const vv = mul(v0, signs[si][1]);
+            if (Math.abs(dot(uu, vv)) > 0.2) continue;
+            const score = dot(add(uu, vv), toCen);
+            if (score > bestScore) {
+              bestScore = score;
+              bestU = norm(uu);
+              bestV = norm(vv);
+            }
+          }
+        }
+        u = bestU; v = bestV;
+      }
+    }
+    return { corner: [corner[0], corner[1]], v1: u, v2: v };
+  }
+
+  /* a21: estimate SVG px scale the same way svg.makeTransform fits the viewBox. */
+  function estimateSvgScale(pts) {
+    const VW = 440, VH = 400, MARGIN = 62, padCm = 0.7;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    (pts || []).forEach(function (p) {
+      if (!p) return;
+      minX = Math.min(minX, p[0]);
+      minY = Math.min(minY, p[1]);
+      maxX = Math.max(maxX, p[0]);
+      maxY = Math.max(maxY, p[1]);
+    });
+    if (!isFinite(minX)) return 10;
+    minX -= padCm; minY -= padCm; maxX += padCm; maxY += padCm;
+    const w = Math.max(0.5, maxX - minX);
+    const h = Math.max(0.5, maxY - minY);
+    return Math.min((VW - 2 * MARGIN) / w, (VH - 2 * MARGIN) / h);
+  }
+
+  /* Max axis-aligned RA square under a slant at a short exterior foot (SVG px). */
+  function wedgeSmaxSvg(extMath, slope, scale) {
+    if (!(extMath > 0) || !(slope > 0) || !(scale > 0)) return 0;
+    return (extMath * slope / (1 + slope)) * scale;
+  }
+
+  /* Worksheet: exterior RA square stays inside the angle on the vertex side.
+     When the near-vertex foot is a short overhang and the slant crosses an
+     8px square, drop the dashed height from the farther parallel-side vertex
+     so the foot moves farther out. Numeric base/height unchanged. */
+  const RA_CLEAR_PX = 10;
+
+  /* a23: interior height whose foot is near a base end — keep the dashed
+     height, but aim the right-angle square along the base toward the FAR
+     end (interior side of the height). a21 left the square pointing at the
+     near end so the adjacent slant crossed it; a22 remounted to exterior
+     (rejected). Do not touch exterior heights. */
+  function fixInteriorNearEndRA(ra, heightSeg, verts, baseP, baseQ) {
+    if (!ra || !heightSeg || heightSeg.exterior) return ra;
+    if (!baseP || !baseQ || !verts || verts.length < 3) return ra;
+    const foot = ra.corner;
+    const scale = estimateSvgScale(
+      verts.concat([heightSeg.a, heightSeg.b, baseP, baseQ])
+    );
+    const dP = dist(foot, baseP);
+    const dQ = dist(foot, baseQ);
+    const near = dP <= dQ ? baseP : baseQ;
+    const far = dP <= dQ ? baseQ : baseP;
+    const gapPx = Math.min(dP, dQ) * scale;
+    if (gapPx >= RA_CLEAR_PX) return ra;
+    const along = sub(far, near);
+    if (len(along) < 1e-9) return ra;
+    const towardH = sub(heightSeg.a, heightSeg.b);
+    if (len(towardH) < 1e-9) return ra;
+    return ensureRightAngleInside(rightAngleAt(foot, along, towardH), verts);
+  }
+
+  function remountParaExteriorIfNeeded(verts, heightSeg, base, height, off, baseSide) {
+    if (!heightSeg || !heightSeg.exterior) {
+      return { heightSeg: heightSeg, foot: heightSeg && heightSeg.b, remounted: false };
+    }
+    const A = verts[0], B = verts[1], C = verts[2], D = verts[3];
+    if (!baseSide) {
+      /* Base at bottom. leanR exterior: off > base, currently drops from D. */
+      if (off > base + 0.05) {
+        const ext = off - base;
+        const slope = height / Math.abs(off);
+        const pts = [A, B, C, D, heightSeg.a, heightSeg.b].concat(heightSeg.extendBase || []);
+        const sm = wedgeSmaxSvg(ext, slope, estimateSvgScale(pts));
+        if (sm >= RA_CLEAR_PX) {
+          return { heightSeg: heightSeg, foot: heightSeg.b, remounted: false };
+        }
+        const foot = [C[0], 0];
+        const hs = { a: [C[0], C[1]], b: foot, exterior: true, extendBase: [B, foot] };
+        return { heightSeg: hs, foot: foot, remounted: true, raAlong: sub(B, foot), toward: [0, 1] };
+      }
+      /* leanL exterior: already drops from farthest-left top D. */
+      return { heightSeg: heightSeg, foot: heightSeg.b, remounted: false };
+    }
+    /* Base on the left side. leanR exterior: off > base, currently from B. */
+    if (off > base + 0.05) {
+      const ext = off - base;
+      const slope = height / Math.abs(off);
+      const pts = [A, B, C, D, heightSeg.a, heightSeg.b].concat(heightSeg.extendBase || []);
+      const sm = wedgeSmaxSvg(ext, slope, estimateSvgScale(pts));
+      if (sm >= RA_CLEAR_PX) {
+        return { heightSeg: heightSeg, foot: heightSeg.b, remounted: false };
+      }
+      const foot = [0, C[1]];
+      const hs = { a: [C[0], C[1]], b: foot, exterior: true, extendBase: [D, foot] };
+      return { heightSeg: hs, foot: foot, remounted: true, raAlong: sub(D, foot), toward: [1, 0] };
+    }
+    return { heightSeg: heightSeg, foot: heightSeg.b, remounted: false };
+  }
+
+  /* Exterior long-top trapezium: if mid-top foot is a short overhang, drop
+     from the farther top vertex onto the base extension (same outward side). */
+  function chooseTrapExteriorDrop(A, B, C, D, height) {
+    const botMin = Math.min(A[0], B[0]);
+    const botMax = Math.max(A[0], B[0]);
+    const midTopX = (D[0] + C[0]) / 2;
+    const onBottom = midTopX >= botMin - 1e-9 && midTopX <= botMax + 1e-9;
+    if (onBottom) {
+      return {
+        heightSeg: { a: [midTopX, height], b: [midTopX, 0], exterior: false },
+        remounted: false
+      };
+    }
+    function overhang(x) {
+      if (x < botMin) return botMin - x;
+      if (x > botMax) return x - botMax;
+      return 0;
+    }
+    const midFoot = [midTopX, 0];
+    const midExt = overhang(midTopX);
+    const nearerBot = Math.abs(midTopX - A[0]) < Math.abs(midTopX - B[0]) ? A : B;
+    const midTop = [midTopX, height];
+    /* Limiting slant is the leg on the overhang side (A–D left, B–C right),
+       not the short stub from bottom end to mid-top. */
+    let slope;
+    if (midTopX > botMax) {
+      const run = Math.abs(C[0] - B[0]) || 1e-9;
+      slope = height / run;
+    } else {
+      const run = Math.abs(A[0] - D[0]) || 1e-9;
+      slope = height / run;
+    }
+    const pts = [A, B, C, D, midTop, midFoot, nearerBot];
+    const sm = wedgeSmaxSvg(midExt, slope, estimateSvgScale(pts));
+    if (sm >= RA_CLEAR_PX) {
+      return {
+        heightSeg: {
+          a: midTop,
+          b: midFoot,
+          exterior: true,
+          extendBase: [nearerBot, midFoot]
+        },
+        remounted: false
+      };
+    }
+    /* Farther top vertex = larger exterior overhang (same outward side preferred). */
+    const cand = [D, C];
+    let best = cand[0], bestOh = -1;
+    const midSide = midTopX < botMin ? -1 : 1;
+    cand.forEach(function (T) {
+      const oh = overhang(T[0]);
+      const side = T[0] < botMin ? -1 : (T[0] > botMax ? 1 : 0);
+      const score = oh + (side === midSide ? 1000 : 0);
+      if (score > bestOh) { bestOh = score; best = T; }
+    });
+    const foot = [best[0], 0];
+    const closer = Math.abs(best[0] - A[0]) < Math.abs(best[0] - B[0]) ? A : B;
+    return {
+      heightSeg: {
+        a: [best[0], best[1]],
+        b: foot,
+        exterior: true,
+        extendBase: [closer, foot]
+      },
+      remounted: true
+    };
+  }
+
+
+
+  /* a24: after tilt, the pre-tilt wedge estimate can say a ~10px square fits
+     even when the drawn exterior square is crossed or shrunk by the slant
+     (general-tilt-longTop seed 110, pre-tilt Smax 10.15). If this exterior
+     height still drops from the middle of the opposite parallel side, and
+     the post-tilt wedge cannot hold a full square with stroke clearance,
+     drop from the farther vertex of that opposite side onto the extension. */
+  const RA_POST_TILT_CLEAR_PX = 12.2;
+  function remountShortExteriorMidDrop(verts, heightSeg) {
+    if (!heightSeg || !heightSeg.exterior || !verts || verts.length < 4) return heightSeg;
+    for (let i = 0; i < verts.length; i++) {
+      if (dist(verts[i], heightSeg.a) < 1e-3) return heightSeg;
+    }
+    const A = verts[0], B = verts[1], C = verts[2], D = verts[3];
+    const baseLen = dist(A, B);
+    if (!(baseLen > 1e-6)) return heightSeg;
+    const ux = (B[0] - A[0]) / baseLen, uy = (B[1] - A[1]) / baseLen;
+    function tOf(P) { return (P[0] - A[0]) * ux + (P[1] - A[1]) * uy; }
+    function projOnBase(P) {
+      const t = tOf(P);
+      return [A[0] + ux * t, A[1] + uy * t];
+    }
+    const tA = tOf(A), tB = tOf(B);
+    const botMin = Math.min(tA, tB), botMax = Math.max(tA, tB);
+    const footT = tOf(heightSeg.b);
+    let overhang = 0, side = 0;
+    if (footT < botMin - 0.05) { overhang = botMin - footT; side = -1; }
+    else if (footT > botMax + 0.05) { overhang = footT - botMax; side = 1; }
+    else return heightSeg;
+    const height = dist(heightSeg.a, heightSeg.b);
+    const leftRun = Math.abs(tOf(D) - tOf(A)) || 1e-9;
+    const rightRun = Math.abs(tOf(C) - tOf(B)) || 1e-9;
+    const slope = height / (side < 0 ? leftRun : rightRun);
+    const pts = verts.concat([heightSeg.a, heightSeg.b]).concat(heightSeg.extendBase || []);
+    const sm = wedgeSmaxSvg(overhang, slope, estimateSvgScale(pts));
+    if (sm >= RA_POST_TILT_CLEAR_PX) return heightSeg;
+    const tops = [D, C];
+    let best = null, bestScore = -Infinity;
+    tops.forEach(function (T) {
+      const tt = tOf(T);
+      const oh = tt < botMin ? botMin - tt : (tt > botMax ? tt - botMax : 0);
+      const tside = tt < botMin ? -1 : (tt > botMax ? 1 : 0);
+      const score = oh + (tside === side ? 1000 : 0);
+      if (score > bestScore) { bestScore = score; best = T; }
+    });
+    if (!best || bestScore < 1000) return heightSeg;
+    const foot = projOnBase(best);
+    const closer = Math.abs(tOf(best) - tA) < Math.abs(tOf(best) - tB) ? A : B;
+    return {
+      a: [best[0], best[1]],
+      b: foot,
+      exterior: true,
+      extendBase: [closer, foot]
+    };
+  }
+
   function signatureOf(shape, measurements) {
     const keys = Object.keys(measurements).sort();
     const parts = keys.map(function (k) { return k + '=' + measurements[k]; });
@@ -224,7 +504,7 @@
       vertices: verts,
       bases: [{ a: a, b: b, role: '底' }],
       heightSeg: { a: d, b: a, exterior: false },
-      rightAngle: rightAngleAt(a, sub(b, a), sub(d, a)),
+      rightAngle: ensureRightAngleInside(rightAngleAt(a, sub(b, a), sub(d, a)), verts),
       dimensions: [],
       extras: []
     };
@@ -284,7 +564,7 @@
       vertices: verts,
       bases: [{ a: lengthEdge.a, b: lengthEdge.b, role: '長' }],
       heightSeg: { a: widthEdge.b, b: widthEdge.a, exterior: false },
-      rightAngle: rightAngleAt(a, sub(b, a), sub(d, a)),
+      rightAngle: ensureRightAngleInside(rightAngleAt(a, sub(b, a), sub(d, a)), verts),
       dimensions: [
         makeDim(lengthEdge.a, lengthEdge.b, L, '長', false, verts),
         makeDim(widthEdge.a, widthEdge.b, W, '闊', false, verts)
@@ -327,13 +607,22 @@
       if (heightSeg.exterior) {
         heightSeg.extendBase = off < 0 ? [A, foot] : [B, foot];
       }
+      /* a21: short exterior overhang → drop from farther top vertex. */
+      const remBB = remountParaExteriorIfNeeded(verts, heightSeg, base, height, off, false);
+      heightSeg = remBB.heightSeg;
+      foot = remBB.foot;
       bases = [{ a: A, b: B, role: '底' }];
       dims = [
         makeDim(A, B, base, '底', false, verts),
-        makeDim([off, height], foot, height, '高', false, verts)
+        makeDim(heightSeg.a, heightSeg.b, height, '高', false, verts)
       ];
-      const raBaseDir = off < 0 ? sub(A, B) : sub(B, A);
-      const ra = rightAngleAt(foot, [base, 0], [0, height]);
+      const raAlong = heightSeg.exterior
+        ? (remBB.raAlong ? remBB.raAlong : (off < 0 ? sub(A, foot) : sub(B, foot)))
+        : [1, 0];
+      const towardH = remBB.toward ? remBB.toward : [0, 1];
+      let ra = ensureRightAngleInside(rightAngleAt(foot, raAlong, towardH), verts);
+      /* a23: interior near-end — flip square to interior side of dashed height. */
+      ra = fixInteriorNearEndRA(ra, heightSeg, verts, A, B);
       return finishPara(verts, bases, heightSeg, ra, dims, base, height, slant, morph, [A, B, C, D], off);
     }
 
@@ -343,19 +632,29 @@
     foot = [0, off];
     heightSeg = { a: [height, off], b: foot, exterior: off < -0.05 || off > base + 0.05 };
     if (heightSeg.exterior) heightSeg.extendBase = off < 0 ? [A, foot] : [D, foot];
+    /* a21: short exterior overhang → drop from farther right vertex (top). */
+    const remBS = remountParaExteriorIfNeeded(verts, heightSeg, base, height, off, true);
+    heightSeg = remBS.heightSeg;
+    foot = remBS.foot;
     bases = [{ a: A, b: D, role: '底' }];
     dims = [
       makeDim(A, D, base, '底', false, verts),
       {
-        a: [height, off],
-        b: foot,
+        a: [heightSeg.a[0], heightSeg.a[1]],
+        b: [heightSeg.b[0], heightSeg.b[1]],
         value: height,
         role: '高',
         isDistractor: false,
         outward: [0, leanL ? -1 : 1]
       }
     ];
-    const ra = rightAngleAt(foot, [0, 1], [1, 0]);
+    const raAlongSide = heightSeg.exterior
+      ? (remBS.raAlong ? remBS.raAlong : (off < 0 ? sub(A, foot) : sub(D, foot)))
+      : [0, 1];
+    const towardSide = remBS.toward ? remBS.toward : [1, 0];
+    let ra = ensureRightAngleInside(rightAngleAt(foot, raAlongSide, towardSide), verts);
+    /* a23: interior near-end — flip square to interior side of dashed height. */
+    ra = fixInteriorNearEndRA(ra, heightSeg, verts, A, D);
     return finishPara(verts, bases, heightSeg, ra, dims, base, height, slant, morph, [A, B, C, D], off);
   }
 
@@ -440,9 +739,21 @@
       if (exterior) heightSeg.extendBase = foot < 0 ? [A, footPt] : [B, footPt];
     }
 
-    const alongBase = sub(B, A);
+    const alongBase = exterior
+      ? (foot < 0 ? sub(A, footPt) : sub(B, footPt))
+      : sub(B, A);
     const towardApex = sub(C, footPt);
-    const ra = rightAngleAt(footPt, alongBase, towardApex);
+    let ra = ensureRightAngleInside(rightAngleAt(footPt, alongBase, towardApex), verts);
+    if (isRight) {
+      const rightCorner = Math.abs(foot) < 0.05 ? A : (Math.abs(foot - base) < 0.05 ? B : footPt);
+      if (rightCorner === A || rightCorner === B) {
+        const otherBase = rightCorner === A ? B : A;
+        ra = ensureRightAngleInside(
+          rightAngleAt(rightCorner, sub(otherBase, rightCorner), sub(C, rightCorner)),
+          verts
+        );
+      }
+    }
     const dims = [
       makeDim(A, B, base, '底', false, verts),
       makeDim(C, footPt, height, '高', false, verts)
@@ -524,18 +835,10 @@
     } else if (isRight && Math.abs(rightOff) < 1e-9) {
       heightSeg = { a: C, b: B, exterior: false };
     } else {
-      /* Interior (or exterior, for a long top) altitude between the two parallels. */
-      const midTopX = (D[0] + C[0]) / 2;
-      const footX = midTopX;
-      const onBottom = footX >= botMin - 1e-9 && footX <= botMax + 1e-9;
-      const exterior = !onBottom;
-      const hTop = [footX, height];
-      const hFoot = [footX, 0];
-      heightSeg = { a: hTop, b: hFoot, exterior: exterior };
-      if (exterior) {
-        const closer = Math.abs(footX - A[0]) < Math.abs(footX - B[0]) ? A : B;
-        heightSeg.extendBase = [closer, hFoot];
-      }
+      /* Interior (or exterior, for a long top) altitude between the two parallels.
+         a21: short exterior mid-top overhang → drop from farther top vertex. */
+      const drop = chooseTrapExteriorDrop(A, B, C, D, height);
+      heightSeg = drop.heightSeg;
     }
 
     if (tilt) {
@@ -551,11 +854,33 @@
         heightSeg.extendBase = [rotatePt(extendBefore, ang, o), hsB];
       }
     }
+    /* a24: post-tilt short exterior mid-drop whose square is crossed or shrunk. */
+    heightSeg = remountShortExteriorMidDrop(verts, heightSeg);
 
     const Va = verts[0], Vb = verts[1], Vc = verts[2], Vd = verts[3];
-    const raDirBase = sub(Vb, Va);
+    const raDirBase = (heightSeg.exterior && heightSeg.extendBase)
+      ? sub(heightSeg.extendBase[0], heightSeg.b)
+      : sub(Vb, Va);
     const raDirH = sub(heightSeg.a, heightSeg.b);
-    const ra = rightAngleAt(heightSeg.b, raDirBase, raDirH);
+    let ra = ensureRightAngleInside(rightAngleAt(heightSeg.b, raDirBase, raDirH), verts);
+    /* a23: interior near-end — flip square to interior side of dashed height. */
+    ra = fixInteriorNearEndRA(ra, heightSeg, verts, Va, Vb);
+    const rightAngles = [ra];
+    if (isRight) {
+      if (Math.abs(leftOff) < 1e-9) {
+        const bottomRA = ensureRightAngleInside(rightAngleAt(Va, sub(Vb, Va), sub(Vd, Va)), verts);
+        const topRA = ensureRightAngleInside(rightAngleAt(Vd, sub(Vc, Vd), sub(Va, Vd)), verts);
+        rightAngles.length = 0;
+        rightAngles.push(bottomRA, topRA);
+        ra = bottomRA;
+      } else if (Math.abs(rightOff) < 1e-9) {
+        const bottomRA = ensureRightAngleInside(rightAngleAt(Vb, sub(Va, Vb), sub(Vc, Vb)), verts);
+        const topRA = ensureRightAngleInside(rightAngleAt(Vc, sub(Vd, Vc), sub(Vb, Vc)), verts);
+        rightAngles.length = 0;
+        rightAngles.push(bottomRA, topRA);
+        ra = bottomRA;
+      }
+    }
     const dims = [
       makeDim(Vd, Vc, top, '上底', false, verts),
       makeDim(Va, Vb, bottom, '下底', false, verts),
@@ -574,6 +899,7 @@
         ],
         heightSeg: heightSeg,
         rightAngle: ra,
+        rightAngles: rightAngles,
         dimensions: dims,
         extras: []
       }
@@ -689,7 +1015,10 @@
         if (side === base || side === height) continue;
         if (isEdge(heightSeg.a, heightSeg.b, verts)) continue;
 
-        const ra = rightAngleAt(footPt, sub(B, A), sub(C, footPt));
+        const raAlong = exterior
+          ? (foot < 0 ? sub(A, footPt) : sub(B, footPt))
+          : sub(B, A);
+        const ra = ensureRightAngleInside(rightAngleAt(footPt, raAlong, sub(C, footPt)), verts);
         const heightDim = makeDim(C, footPt, height, '高', false, verts);
         const baseCand = {
           edge: [A, B], kind: 'base', keepPreferred: true,
@@ -858,7 +1187,7 @@
   }
 
   /* Side labels closer than this to the height label are treated as overlapping. */
-  const MIN_HEIGHT_LABEL_GAP = 28;
+  const MIN_HEIGHT_LABEL_GAP = 22;
 
   function gapOfDimToHeight(geo, heightDims, dim) {
     if (!P5Area.svg || !P5Area.svg.render) return Infinity;
@@ -1004,16 +1333,12 @@
 
       const botMin = Math.min(A0[0], B0[0]);
       const botMax = Math.max(A0[0], B0[0]);
-      const midTopX = (D0[0] + C0[0]) / 2;
-      const onBottom = midTopX >= botMin - 1e-9 && midTopX <= botMax + 1e-9;
-      const exterior = !onBottom;
-      const hTop = [midTopX, height];
-      const hFoot = [midTopX, 0];
-      let heightSeg = { a: hTop, b: hFoot, exterior: exterior };
-      if (exterior) {
-        const closer = Math.abs(midTopX - A0[0]) < Math.abs(midTopX - B0[0]) ? A0 : B0;
-        heightSeg.extendBase = [closer, hFoot];
-      }
+      /* a21: same far-vertex remount as makeTrapezium when mid overhang is short. */
+      const dropId = chooseTrapExteriorDrop(A0, B0, C0, D0, height);
+      let heightSeg = dropId.heightSeg;
+      const exterior = !!heightSeg.exterior;
+      const hTop = [heightSeg.a[0], heightSeg.a[1]];
+      const hFoot = [heightSeg.b[0], heightSeg.b[1]];
 
       if (tilt) {
         const ang = pick(rnd, [-20, -16, 16, 20, 14, -14]);
@@ -1032,12 +1357,22 @@
           ];
         }
       }
+      /* a24: same post-tilt remount for identify trapeziums. */
+      heightSeg = remountShortExteriorMidDrop(verts, heightSeg);
 
       const Va = verts[0], Vb = verts[1], Vc = verts[2], Vd = verts[3];
       if (!exactDist(Va, Vd, s.leftLeg) || !exactDist(Vb, Vc, s.rightLeg)) continue;
       if (isEdge(heightSeg.a, heightSeg.b, verts)) continue;
 
-      const ra = rightAngleAt(heightSeg.b, sub(Vb, Va), sub(heightSeg.a, heightSeg.b));
+      const raDirBaseId = (heightSeg.exterior && heightSeg.extendBase)
+        ? sub(heightSeg.extendBase[0], heightSeg.b)
+        : sub(Vb, Va);
+      let ra = ensureRightAngleInside(
+        rightAngleAt(heightSeg.b, raDirBaseId, sub(heightSeg.a, heightSeg.b)),
+        verts
+      );
+      /* a23: interior near-end — flip square to interior side of dashed height. */
+      ra = fixInteriorNearEndRA(ra, heightSeg, verts, Va, Vb);
       const heightDim = makeDim(heightSeg.a, heightSeg.b, height, '高', false, verts);
       const sideCands = [
         { edge: [Vd, Vc], kind: 'topBase', keepPreferred: true, dim: makeDim(Vd, Vc, top, '上底', false, verts) },
@@ -1149,47 +1484,45 @@
     const geo = q.geometry;
     const v = geo.vertices;
 
-    function pushAux(type, fallbackType) {
+    function pushEdge(type) {
       if (added.length >= count) return;
-      /* Try preferred constructions, then generic aux line. */
-      const pref = preferredDistractor(q, type, forbidden.concat(added.map(function (d) { return d.value; })), rnd);
-      if (pref) {
-        added.push(pref);
-        if (pref.line) geo.extras.push({ a: pref.line.a, b: pref.line.b });
-        if (pref.dim) geo.dimensions.push(pref.dim);
-        return;
+      const forbidNow = forbidden.concat(added.map(function (d) { return d.value; }));
+      let pref = preferredDistractor(q, type, forbidNow, rnd);
+      if (pref && pref.line && pref.dim && !pref.dim.onEdge) {
+        /* Interior crossing length — skip the dashed line; keep only if onEdge. */
+        pref = null;
       }
-      const gen = genericAux(q, forbidden.concat(added.map(function (d) { return d.value; })), rnd);
-      if (gen) {
-        gen.type = fallbackType || 'aux';
-        added.push(gen);
-        geo.extras.push({ a: gen.line.a, b: gen.line.b });
-        geo.dimensions.push(gen.dim);
+      if (pref && pref.dim) {
+        pref.dim.onEdge = pref.dim.onEdge || !pref.line;
+        if (!pref.dim.onEdge) pref = null;
       }
+      if (!pref) pref = edgeOnlyDistractor(q, forbidNow, rnd);
+      if (!pref || !pref.dim) return;
+      pref.dim.onEdge = true;
+      pref.line = null;
+      added.push(pref);
+      geo.dimensions.push(pref.dim);
     }
 
     if (q.shape === 'square') {
-      pushAux('aux', 'aux');
-      if (count >= 2) pushAux('aux', 'aux');
+      pushEdge('aux');
+      if (count >= 2) pushEdge('aux');
     } else if (q.shape === 'rectangle') {
-      pushAux('diagonal', 'aux');
-      if (count >= 2) pushAux('aux', 'aux');
+      pushEdge('aux');
+      if (count >= 2) pushEdge('aux');
     } else if (q.shape === 'parallelogram') {
-      pushAux('slant', 'aux');
-      if (count >= 2) pushAux('aux', 'aux');
+      pushEdge('slant');
+      if (count >= 2) pushEdge('aux');
     } else if (q.shape === 'triangle') {
-      pushAux('side', 'aux');
-      if (count >= 2) pushAux('aux', 'aux');
+      pushEdge('side');
+      if (count >= 2) pushEdge('aux');
     } else if (q.shape === 'trapezium') {
-      pushAux('leg', 'aux');
-      if (count >= 2) pushAux('diagonal', 'aux');
+      pushEdge('leg');
+      if (count >= 2) pushEdge('aux');
     }
 
-    pruneAmbiguousDashed(q);
-    /* If a close-to-height extra was dropped, try one more non-conflicting aux. */
-    if (added.length < count) {
-      /* no-op: added may still list a pruned item; refresh from remaining dims */
-    }
+    /* Worksheet standard: no crossing dashed interference lines. */
+    geo.extras = [];
     const remainingVals = {};
     (geo.dimensions || []).forEach(function (d) {
       if (d.isDistractor) remainingVals[d.value] = true;
@@ -1199,20 +1532,17 @@
     while (keptAdded.length < count && guard < 8) {
       guard++;
       const forbidNow = forbidden.concat(keptAdded.map(function (d) { return d.value; }));
-      const gen = genericAux(q, forbidNow, rnd) || farFromHeightAux(q, forbidNow, rnd);
+      const gen = edgeOnlyDistractor(q, forbidNow, rnd);
       if (!gen) break;
-      geo.extras.push({ a: gen.line.a, b: gen.line.b });
       geo.dimensions.push(gen.dim);
       keptAdded.push(gen);
-      pruneAmbiguousDashed(q);
       const still = {};
       (geo.dimensions || []).forEach(function (d) {
         if (d.isDistractor) still[d.value] = true;
       });
-      if (!still[gen.value]) {
-        keptAdded.pop();
-      }
+      if (!still[gen.value]) keptAdded.pop();
     }
+    geo.extras = [];
     q.distractors = (geo.dimensions || []).filter(function (d) {
       return d.isDistractor;
     }).map(function (d) {
@@ -1243,6 +1573,52 @@
     return d;
   }
 
+  function edgeOnlyDistractor(q, forbidden, rnd) {
+    const v = q.geometry.vertices;
+    const n = v.length;
+    const h = q.geometry.heightSeg;
+    function isHeightEdge(a, b) {
+      if (!h) return false;
+      return (dist(a, h.a) < 0.2 && dist(b, h.b) < 0.2) || (dist(a, h.b) < 0.2 && dist(b, h.a) < 0.2);
+    }
+    function isAlreadyLabeled(a, b) {
+      return (q.geometry.dimensions || []).some(function (d) {
+        return (Math.hypot(d.a[0] - a[0], d.a[1] - a[1]) < 0.15 && Math.hypot(d.b[0] - b[0], d.b[1] - b[1]) < 0.15) ||
+          (Math.hypot(d.a[0] - b[0], d.a[1] - b[1]) < 0.15 && Math.hypot(d.b[0] - a[0], d.b[1] - a[1]) < 0.15);
+      });
+    }
+    const cands = [];
+    for (let i = 0; i < n; i++) {
+      const a = v[i], b = v[(i + 1) % n];
+      if (isHeightEdge(a, b) || isAlreadyLabeled(a, b)) continue;
+      const L = dist(a, b);
+      const nearest = Math.round(L);
+      if (Math.abs(L - nearest) > 0.03 || nearest < 2 || forbidden.indexOf(nearest) !== -1) continue;
+      cands.push({ a: a, b: b, value: nearest, honest: true });
+    }
+    if (cands.length) {
+      const pick = cands[Math.floor(rnd() * cands.length)];
+      const dim = dimForLine(pick.a, pick.b, pick.value, '', v);
+      dim.onEdge = true;
+      return { type: 'side', value: pick.value, line: null, dim: dim };
+    }
+    /* No honest unused integer edge: put a wrong length beside an unlabeled edge
+       (worksheet-style distractor, still no crossing dashed line). */
+    const edges = [];
+    for (let i = 0; i < n; i++) {
+      const a = v[i], b = v[(i + 1) % n];
+      if (isHeightEdge(a, b) || isAlreadyLabeled(a, b)) continue;
+      edges.push([a, b]);
+    }
+    if (!edges.length) {
+      for (let i = 0; i < n; i++) edges.push([v[i], v[(i + 1) % n]]);
+    }
+    const e = edges[Math.floor(rnd() * edges.length)];
+    const wrong = unusedInt(rnd, forbidden, 2, 20);
+    const dim = dimForLine(e[0], e[1], wrong, '', v);
+    dim.onEdge = true;
+    return { type: 'aux', value: wrong, line: null, dim: dim };
+  }
   function preferredDistractor(q, type, forbidden, rnd) {
     const v = q.geometry.vertices;
     if (type === 'diagonal' && (q.shape === 'rectangle' || q.shape === 'square' || q.shape === 'trapezium' || q.shape === 'parallelogram')) {

@@ -1930,6 +1930,182 @@
     return q;
   }
 
+
+  /* a25: 長方形、正方形、平行四邊形的對邊相等。
+     高級干擾長度若標在邊上，必須寫該邊的真實長度，不可寫成另一個數。 */
+  function edgeTrueLength(d, verts) {
+    if (!d || !verts) return null;
+    const n = verts.length;
+    function near(p, q) { return Math.hypot(p[0] - q[0], p[1] - q[1]) < 0.2; }
+    for (let i = 0; i < n; i++) {
+      const A = verts[i], B = verts[(i + 1) % n];
+      if ((near(d.a, A) && near(d.b, B)) || (near(d.a, B) && near(d.b, A))) {
+        const L = dist(A, B);
+        const nearest = Math.round(L);
+        if (Math.abs(L - nearest) <= 0.05) return nearest;
+        return null;
+      }
+    }
+    return null;
+  }
+
+  /* a26: 高級非辨認三角形／梯形——同一條邊唔好標兩個唔同數字；
+     幾何上等長嘅邊（差 ≤ 0.001）唔好標成唔同數字。
+     優先刪除造成衝突嘅干擾標，唔把所有多餘邊長一律改成真長。 */
+  function matchDimToEdgeIndex(d, verts) {
+    if (!d || !d.a || !d.b || !verts) return null;
+    const n = verts.length;
+    function near(p, q) { return Math.hypot(p[0] - q[0], p[1] - q[1]) < 0.2; }
+    for (let i = 0; i < n; i++) {
+      const A = verts[i], B = verts[(i + 1) % n];
+      if ((near(d.a, A) && near(d.b, B)) || (near(d.a, B) && near(d.b, A))) {
+        return { i: i, L: dist(A, B) };
+      }
+    }
+    return null;
+  }
+
+  function resolveTriTrapeziumEdgeLabelConflicts(q) {
+    if (!q || (q.shape !== 'triangle' && q.shape !== 'trapezium')) return q;
+    if (q.identifySides) return q;
+    const geo = q.geometry;
+    if (!geo || !geo.vertices || !geo.dimensions) return q;
+    const verts = geo.vertices;
+    const n = verts.length;
+
+    function removeDim(d) {
+      geo.dimensions = geo.dimensions.filter(function (x) { return x !== d; });
+    }
+
+    function buildEdgeMap() {
+      const by = {};
+      geo.dimensions.forEach(function (d) {
+        const m = matchDimToEdgeIndex(d, verts);
+        if (!m) return;
+        if (!by[m.i]) by[m.i] = { L: m.L, dims: [] };
+        by[m.i].dims.push(d);
+      });
+      return by;
+    }
+
+    function clearSameEdgeConflicts() {
+      const by = buildEdgeMap();
+      Object.keys(by).forEach(function (ei) {
+        const labs = by[ei].dims;
+        const vals = [];
+        labs.forEach(function (d) {
+          if (vals.indexOf(d.value) === -1) vals.push(d.value);
+        });
+        if (vals.length < 2) return;
+        const needed = labs.filter(function (d) { return !d.isDistractor; });
+        const dists = labs.filter(function (d) { return d.isDistractor; });
+        if (needed.length) {
+          dists.forEach(removeDim);
+          return;
+        }
+        const L = by[ei].L;
+        const nearest = Math.round(L);
+        let keep = null;
+        if (Math.abs(L - nearest) <= 0.05) {
+          for (let i = 0; i < dists.length; i++) {
+            if (dists[i].value === nearest) { keep = dists[i]; break; }
+          }
+        }
+        if (!keep) keep = dists[0];
+        dists.forEach(function (d) {
+          if (d !== keep) removeDim(d);
+        });
+      });
+    }
+
+    function clearEqualEdgeConflicts() {
+      const edgeLens = [];
+      for (let i = 0; i < n; i++) edgeLens.push(dist(verts[i], verts[(i + 1) % n]));
+      const by = buildEdgeMap();
+      for (let i = 0; i < n; i++) {
+        for (let j = i + 1; j < n; j++) {
+          if (Math.abs(edgeLens[i] - edgeLens[j]) > 0.001) continue;
+          const di = ((by[i] && by[i].dims) || []).filter(function (d) {
+            return geo.dimensions.indexOf(d) !== -1;
+          });
+          const dj = ((by[j] && by[j].dims) || []).filter(function (d) {
+            return geo.dimensions.indexOf(d) !== -1;
+          });
+          if (!di.length || !dj.length) continue;
+          const allVals = [];
+          di.concat(dj).forEach(function (d) {
+            if (allVals.indexOf(d.value) === -1) allVals.push(d.value);
+          });
+          if (allVals.length < 2) continue;
+
+          const neededVals = [];
+          di.concat(dj).forEach(function (d) {
+            if (!d.isDistractor && neededVals.indexOf(d.value) === -1) neededVals.push(d.value);
+          });
+          let allowed = neededVals.slice();
+          if (!allowed.length) {
+            const L = edgeLens[i];
+            const nearest = Math.round(L);
+            if (Math.abs(L - nearest) <= 0.05) allowed = [nearest];
+            else {
+              di.concat(dj).forEach(function (d) {
+                if (d.isDistractor) removeDim(d);
+              });
+              continue;
+            }
+          }
+          di.concat(dj).forEach(function (d) {
+            if (d.isDistractor && allowed.indexOf(d.value) === -1) removeDim(d);
+          });
+        }
+      }
+    }
+
+    clearSameEdgeConflicts();
+    clearEqualEdgeConflicts();
+    clearSameEdgeConflicts();
+
+    /* 干擾值若已等於公式要用嘅數，唔好再當多餘數據（避免重複正確長度）。 */
+    const needed = neededValuesList(q);
+    geo.dimensions.slice().forEach(function (d) {
+      if (d.isDistractor && needed.indexOf(d.value) !== -1) removeDim(d);
+    });
+
+    const distDims = geo.dimensions.filter(function (d) { return d.isDistractor; });
+    const old = q.distractors || [];
+    const claimed = {};
+    q.distractors = distDims.map(function (d) {
+      let match = null;
+      for (let k = 0; k < old.length; k++) {
+        if (!claimed[k] && old[k].value === d.value) {
+          match = old[k];
+          claimed[k] = true;
+          break;
+        }
+      }
+      return { type: (match && match.type) || 'aux', value: d.value };
+    });
+    return q;
+  }
+
+  function correctOppositeSideLabels(q) {
+    if (!q || (q.shape !== 'rectangle' && q.shape !== 'square' && q.shape !== 'parallelogram')) return q;
+    const geo = q.geometry;
+    if (!geo || !geo.vertices) return q;
+    (geo.dimensions || []).forEach(function (d) {
+      const truth = edgeTrueLength(d, geo.vertices);
+      if (truth == null) return;
+      if (d.value !== truth) d.value = truth;
+    });
+    if (q.distractors && q.distractors.length) {
+      const vals = (geo.dimensions || []).filter(function (d) { return d.isDistractor; }).map(function (d) { return d.value; });
+      if (vals.length === q.distractors.length) {
+        for (let i = 0; i < vals.length; i++) q.distractors[i].value = vals[i];
+      }
+    }
+    return q;
+  }
+
   function morphsFor(shape, level) {
     if (shape === 'triangle') {
       return level === 'beginner' ? P5Area.MORPHS.triangleBeginner : P5Area.MORPHS.triangleMidHigh;
@@ -1961,7 +2137,11 @@
     if (q.distractors) {
       const needed = neededValuesList(q);
       for (let i = 0; i < q.distractors.length; i++) {
-        if (needed.indexOf(q.distractors[i].value) !== -1) return false;
+        if (needed.indexOf(q.distractors[i].value) !== -1) {
+          /* a25: 對邊真實長度可以等於已給的邊長／底，仍要保留這題。 */
+          const honestSide = q.shape === 'rectangle' || q.shape === 'square' || q.shape === 'parallelogram';
+          if (!honestSide) return false;
+        }
         if (!Number.isInteger(q.distractors[i].value)) return false;
       }
     }
@@ -2003,6 +2183,8 @@
       if (level === 'advanced' && !q.identifySides) {
         const count = opts.distractorCount != null ? opts.distractorCount : (rnd() < 0.5 ? 1 : 2);
         addDistractors(q, count, rnd);
+        correctOppositeSideLabels(q);
+        resolveTriTrapeziumEdgeLabelConflicts(q);
       }
       q.area = P5Area.scoring.computeArea(q);
       return q;
